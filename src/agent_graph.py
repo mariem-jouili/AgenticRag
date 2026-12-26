@@ -1,8 +1,8 @@
 from langgraph.graph import StateGraph, START, END
 
+from src.config import MAX_QUERY_REWRITES
 from src.agent_state import AgentState, create_initial_state
 from src.agent_nodes import AgentNodes
-from src.config import MAX_QUERY_REWRITES
 
 
 class AgentGraph:
@@ -13,32 +13,34 @@ class AgentGraph:
         self.graph = self.build_graph()
 
     # ==============================
-    # Local routing
+    # Routing after planning
     # ==============================
 
-    def route_after_local(self, state: AgentState):
+    @staticmethod
+    def route_after_planning(state: AgentState):
 
-        if state["context_sufficient"]:
-            return "generate_answer"
-
-        if state["rewrite_count"] < MAX_QUERY_REWRITES:
-            return "rewrite_query"
-
-        return "search_web"
-
-    # ==============================
-    # Combined context routing
-    # ==============================
-
-    def route_after_combined(self, state: AgentState):
-
-        if state["context_sufficient"]:
-            return "generate_answer"
+        if state.get("tool_requests"):
+            return "execute_selected_tools"
 
         return "insufficient_context"
 
     # ==============================
-    # Graph construction
+    # Routing after context grading
+    # ==============================
+
+    @staticmethod
+    def route_after_grading(state: AgentState):
+
+        if state.get("context_sufficient"):
+            return "generate_answer"
+
+        if state.get("rewrite_count", 0) < MAX_QUERY_REWRITES:
+            return "rewrite_query"
+
+        return "insufficient_context"
+
+    # ==============================
+    # Build LangGraph workflow
     # ==============================
 
     def build_graph(self):
@@ -47,28 +49,23 @@ class AgentGraph:
 
         # Register nodes
         workflow.add_node(
-            "retrieve_local",
-            self.nodes.retrieve_local
+            "plan_tools",
+            self.nodes.plan_tools
         )
 
         workflow.add_node(
-            "grade_local",
-            self.nodes.grade_local
-        )
-
-        workflow.add_node(
-            "rewrite_query",
-            self.nodes.rewrite_query
-        )
-
-        workflow.add_node(
-            "search_web",
-            self.nodes.search_web
+            "execute_selected_tools",
+            self.nodes.execute_selected_tools
         )
 
         workflow.add_node(
             "grade_combined",
             self.nodes.grade_combined
+        )
+
+        workflow.add_node(
+            "rewrite_query",
+            self.nodes.rewrite_query
         )
 
         workflow.add_node(
@@ -82,62 +79,68 @@ class AgentGraph:
         )
 
         # Entry point
-        workflow.add_edge(START, "retrieve_local")
-
-        # Local evaluation
         workflow.add_edge(
-            "retrieve_local",
-            "grade_local"
+            START,
+            "plan_tools"
         )
 
-        # Conditional routing
+        # Dynamic tool selection
         workflow.add_conditional_edges(
-            "grade_local",
-            self.route_after_local,
+            "plan_tools",
+            self.route_after_planning,
             {
-                "generate_answer": "generate_answer",
-                "rewrite_query": "rewrite_query",
-                "search_web": "search_web"
-            }
-        )
-
-        # Retrieval loop
-        workflow.add_edge(
-            "rewrite_query",
-            "retrieve_local"
-        )
-
-        # Web evaluation
-        workflow.add_edge(
-            "search_web",
-            "grade_combined"
-        )
-
-        workflow.add_conditional_edges(
-            "grade_combined",
-            self.route_after_combined,
-            {
-                "generate_answer": "generate_answer",
+                "execute_selected_tools": "execute_selected_tools",
                 "insufficient_context": "insufficient_context"
             }
         )
 
-        # End points
-        workflow.add_edge("generate_answer", END)
-        workflow.add_edge("insufficient_context", END)
+        # Evaluate retrieved information
+        workflow.add_edge(
+            "execute_selected_tools",
+            "grade_combined"
+        )
 
-        # Compile graph
+        # Decide the next action
+        workflow.add_conditional_edges(
+            "grade_combined",
+            self.route_after_grading,
+            {
+                "generate_answer": "generate_answer",
+                "rewrite_query": "rewrite_query",
+                "insufficient_context": "insufficient_context"
+            }
+        )
+
+        # Replanning loop
+        workflow.add_edge(
+            "rewrite_query",
+            "plan_tools"
+        )
+
+        # Terminal nodes
+        workflow.add_edge(
+            "generate_answer",
+            END
+        )
+
+        workflow.add_edge(
+            "insufficient_context",
+            END
+        )
+
         return workflow.compile()
 
     # ==============================
     # Execute agent
     # ==============================
 
-    def run(self, question: str):
+    def run(self, question: str) -> AgentState:
 
         initial_state = create_initial_state(question)
 
         return self.graph.invoke(
             initial_state,
-            config={"recursion_limit": 20}
+            config={
+                "recursion_limit": 20
+            }
         )
