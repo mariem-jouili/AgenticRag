@@ -69,3 +69,12 @@ TEMPERATURE = 0
 
 WEB_TOP_K = 3
 MAX_QUERY_REWRITES = 1
+# ==============================
+# SQL configuration
+# ==============================
+
+SQL_DB_PATH = BASE_DIR / "database" / "agentic_rag.db"
+
+SQL_MAX_ROWS = 50
+SQL_TIMEOUT_SECONDS = 3
+SQL_MAX_QUERY_LENGTH = 4000
