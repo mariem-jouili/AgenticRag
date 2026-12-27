@@ -1,6 +1,12 @@
 from langgraph.graph import StateGraph, START, END
+from langgraph.errors import GraphRecursionError
 
-from src.config import MAX_QUERY_REWRITES
+from src.config import (
+    MAX_QUERY_REWRITES,
+    MAX_GRAPH_STEPS
+)
+
+from src.guardrails import GuardrailViolation
 
 from src.agent_state import (
     AgentState,
@@ -11,6 +17,7 @@ from src.agent_nodes import AgentNodes
 from src.answer_reflection import AnswerReflection
 from src.conversation_memory import ConversationMemory
 from src.source_guardrails import SourceGuardrails
+from src.scope_guardrails import ScopeGuardrails
 
 from src.conversation_contextualizer import (
     ConversationContextualizer
@@ -35,7 +42,24 @@ class AgentGraph:
 
         self.source_guardrails = SourceGuardrails()
 
+        self.scope_guardrails = ScopeGuardrails(
+            self.nodes
+        )
+
         self.graph = self.build_graph()
+
+    # ==============================
+    # Routing after scope validation
+    # ==============================
+
+    @staticmethod
+    def route_after_scope(state: AgentState):
+
+        if state.get("scope_status") == "allowed":
+
+            return "plan_tools"
+
+        return "reject_question"
 
     # ==============================
     # Routing after planning
@@ -45,6 +69,7 @@ class AgentGraph:
     def route_after_planning(state: AgentState):
 
         if state.get("tool_requests"):
+
             return "execute_selected_tools"
 
         return "insufficient_context"
@@ -57,9 +82,11 @@ class AgentGraph:
     def route_after_grading(state: AgentState):
 
         if state.get("context_sufficient"):
+
             return "generate_answer"
 
         if state.get("rewrite_count", 0) < MAX_QUERY_REWRITES:
+
             return "rewrite_query"
 
         return "insufficient_context"
@@ -77,6 +104,16 @@ class AgentGraph:
         workflow.add_node(
             "contextualize_question",
             self.contextualizer.contextualize
+        )
+
+        workflow.add_node(
+            "check_scope",
+            self.scope_guardrails.check_scope
+        )
+
+        workflow.add_node(
+            "reject_question",
+            self.scope_guardrails.reject_question
         )
 
         workflow.add_node(
@@ -126,9 +163,20 @@ class AgentGraph:
             "contextualize_question"
         )
 
+        # Scope validation
+
         workflow.add_edge(
             "contextualize_question",
-            "plan_tools"
+            "check_scope"
+        )
+
+        workflow.add_conditional_edges(
+            "check_scope",
+            self.route_after_scope,
+            {
+                "plan_tools": "plan_tools",
+                "reject_question": "reject_question"
+            }
         )
 
         # Dynamic tool selection
@@ -152,14 +200,12 @@ class AgentGraph:
             "screen_sources"
         )
 
-        # Evaluate accepted sources only
+        # Context evaluation
 
         workflow.add_edge(
             "screen_sources",
             "grade_combined"
         )
-
-        # Context grading routing
 
         workflow.add_conditional_edges(
             "grade_combined",
@@ -202,6 +248,11 @@ class AgentGraph:
             END
         )
 
+        workflow.add_edge(
+            "reject_question",
+            END
+        )
+
         return workflow.compile()
 
     # ==============================
@@ -225,7 +276,48 @@ class AgentGraph:
         )
 
     # ==============================
-    # Execute agent
+    # Controlled failure result
+    # ==============================
+
+    @staticmethod
+    def failure_result(
+        code: str,
+        message: str,
+        state: AgentState | None = None
+    ) -> AgentState:
+
+        if state is None:
+
+            state = create_initial_state(
+                "Invalid request"
+            )
+
+            state.update({
+                "question": "",
+                "query": "",
+                "original_question": "",
+                "resolved_question": ""
+            })
+
+        return {
+            **state,
+
+            "answer": message,
+            "success": False,
+            "error": code,
+
+            "context_sufficient": False,
+            "answer_verified": None,
+
+            "sources": [],
+
+            "trace": state.get("trace", []) + [
+                f"Execution stopped: {code}"
+            ]
+        }
+
+    # ==============================
+    # Execute agent safely
     # ==============================
 
     def run(
@@ -234,34 +326,105 @@ class AgentGraph:
         thread_id: str | None = None
     ) -> AgentState:
 
-        initial_state = create_initial_state(
-            question
-        )
+        # Validate user input
+
+        try:
+
+            initial_state = create_initial_state(
+                question
+            )
+
+        except GuardrailViolation as error:
+
+            return self.failure_result(
+                code=error.code,
+                message=str(error)
+            )
 
         # Load conversation history
 
         if thread_id is not None:
 
-            thread_id = self.memory.validate_thread_id(
-                thread_id
-            )
+            try:
 
-            initial_state["thread_id"] = thread_id
+                thread_id = self.memory.validate_thread_id(
+                    thread_id
+                )
 
-            initial_state["conversation_history"] = (
-                self.memory.get_history(thread_id)
-            )
+                initial_state["thread_id"] = thread_id
+
+                initial_state["conversation_history"] = (
+                    self.memory.get_history(thread_id)
+                )
+
+            except ValueError:
+
+                return self.failure_result(
+                    code="INVALID_THREAD_ID",
+                    message="Invalid conversation identifier.",
+                    state=initial_state
+                )
 
         # Execute LangGraph
 
-        result = self.graph.invoke(
-            initial_state,
-            config={
-                "recursion_limit": 20
-            }
-        )
+        try:
 
-        # Save only verified conversation turns
+            result = self.graph.invoke(
+                initial_state,
+                config={
+                    "recursion_limit": MAX_GRAPH_STEPS
+                }
+            )
+
+        except GraphRecursionError:
+
+            return self.failure_result(
+                code="GRAPH_RECURSION_LIMIT",
+                message=(
+                    "The agent reached its maximum execution "
+                    "steps. Please simplify your question."
+                ),
+                state=initial_state
+            )
+
+        except TimeoutError:
+
+            return self.failure_result(
+                code="REQUEST_TIMEOUT",
+                message=(
+                    "The request took too long. "
+                    "Please try again."
+                ),
+                state=initial_state
+            )
+
+        except ConnectionError:
+
+            return self.failure_result(
+                code="CONNECTION_ERROR",
+                message=(
+                    "A service is currently unavailable. "
+                    "Please try again."
+                ),
+                state=initial_state
+            )
+
+        except Exception as error:
+
+            initial_state["trace"].append(
+                f"Agent execution error: {type(error).__name__}"
+            )
+
+            return self.failure_result(
+                code="AGENT_EXECUTION_ERROR",
+                message=(
+                    "An unexpected error occurred while "
+                    "processing your question."
+                ),
+                state=initial_state
+            )
+
+        # Save verified conversation turns
 
         if thread_id is not None:
 
@@ -270,26 +433,35 @@ class AgentGraph:
                 and result.get("answer_verified") is True
             )
 
-            saved = self.memory.remember(
-                thread_id=thread_id,
-                question=result["original_question"],
-                resolved_question=result["resolved_question"],
-                answer=result.get("answer", ""),
-                verified=verified
-            )
-
             trace = result.get("trace", []).copy()
 
-            if saved:
+            try:
 
-                trace.append(
-                    "Conversation memory: verified turn saved"
+                saved = self.memory.remember(
+                    thread_id=thread_id,
+                    question=result["original_question"],
+                    resolved_question=result["resolved_question"],
+                    answer=result.get("answer", ""),
+                    verified=verified
                 )
 
-            else:
+                if saved:
+
+                    trace.append(
+                        "Conversation memory: verified turn saved"
+                    )
+
+                else:
+
+                    trace.append(
+                        "Conversation memory: turn not saved"
+                    )
+
+            except Exception as error:
 
                 trace.append(
-                    "Conversation memory: turn not saved"
+                    f"Conversation memory error: "
+                    f"{type(error).__name__}"
                 )
 
             result["trace"] = trace

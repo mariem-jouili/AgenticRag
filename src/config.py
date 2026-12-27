@@ -95,3 +95,8 @@ MAX_MEMORY_TEXT_CHARS = 4000
 # ==============================
 
 MAX_QUESTION_LENGTH = 2000
+# ==============================
+# Agent execution limits
+# ==============================
+
+MAX_GRAPH_STEPS = 20
