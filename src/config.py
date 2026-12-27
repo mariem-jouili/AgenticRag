@@ -78,3 +78,9 @@ SQL_DB_PATH = BASE_DIR / "database" / "agentic_rag.db"
 SQL_MAX_ROWS = 50
 SQL_TIMEOUT_SECONDS = 3
 SQL_MAX_QUERY_LENGTH = 4000
+
+# ==============================
+# Reflection configuration
+# ==============================
+
+MAX_ANSWER_REVISIONS = 1

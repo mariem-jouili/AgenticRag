@@ -1,8 +1,14 @@
 from langgraph.graph import StateGraph, START, END
 
 from src.config import MAX_QUERY_REWRITES
-from src.agent_state import AgentState, create_initial_state
+
+from src.agent_state import (
+    AgentState,
+    create_initial_state
+)
+
 from src.agent_nodes import AgentNodes
+from src.answer_reflection import AnswerReflection
 
 
 class AgentGraph:
@@ -10,6 +16,11 @@ class AgentGraph:
     def __init__(self):
 
         self.nodes = AgentNodes()
+
+        self.reflection = AnswerReflection(
+            self.nodes
+        )
+
         self.graph = self.build_graph()
 
     # ==============================
@@ -48,6 +59,7 @@ class AgentGraph:
         workflow = StateGraph(AgentState)
 
         # Register nodes
+
         workflow.add_node(
             "plan_tools",
             self.nodes.plan_tools
@@ -74,52 +86,78 @@ class AgentGraph:
         )
 
         workflow.add_node(
+            "reflect_answer",
+            self.reflection.reflect
+        )
+
+        workflow.add_node(
             "insufficient_context",
             self.nodes.insufficient_context
         )
 
         # Entry point
+
         workflow.add_edge(
             START,
             "plan_tools"
         )
 
         # Dynamic tool selection
+
         workflow.add_conditional_edges(
             "plan_tools",
             self.route_after_planning,
             {
-                "execute_selected_tools": "execute_selected_tools",
-                "insufficient_context": "insufficient_context"
+                "execute_selected_tools":
+                    "execute_selected_tools",
+
+                "insufficient_context":
+                    "insufficient_context"
             }
         )
 
-        # Evaluate retrieved information
+        # Context evaluation
+
         workflow.add_edge(
             "execute_selected_tools",
             "grade_combined"
         )
 
-        # Decide the next action
+        # Context grading routing
+
         workflow.add_conditional_edges(
             "grade_combined",
             self.route_after_grading,
             {
-                "generate_answer": "generate_answer",
-                "rewrite_query": "rewrite_query",
-                "insufficient_context": "insufficient_context"
+                "generate_answer":
+                    "generate_answer",
+
+                "rewrite_query":
+                    "rewrite_query",
+
+                "insufficient_context":
+                    "insufficient_context"
             }
         )
 
-        # Replanning loop
+        # Query reformulation loop
+
         workflow.add_edge(
             "rewrite_query",
             "plan_tools"
         )
 
-        # Terminal nodes
+        # Answer verification and correction
+
         workflow.add_edge(
             "generate_answer",
+            "reflect_answer"
+        )
+
+        # Terminal nodes
+
+        workflow.add_edge(
+            "reflect_answer",
             END
         )
 
@@ -136,7 +174,9 @@ class AgentGraph:
 
     def run(self, question: str) -> AgentState:
 
-        initial_state = create_initial_state(question)
+        initial_state = create_initial_state(
+            question
+        )
 
         return self.graph.invoke(
             initial_state,

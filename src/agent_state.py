@@ -76,6 +76,11 @@ class AgentState(TypedDict, total=False):
     # Execution trace
     trace: list[str]
 
+    # Reflection
+    reflection_count: int
+    reflection_feedback: str
+    answer_verified: bool | None
+
 
 # ==============================
 # Initial state
@@ -113,5 +118,8 @@ def create_initial_state(question: str) -> AgentState:
         "error": None,
         "tool_errors": [],
 
-        "trace": []
+        "trace": [],
+        "reflection_count": 0,
+        "reflection_feedback": "",
+        "answer_verified": None,
     }
