@@ -84,3 +84,9 @@ SQL_MAX_QUERY_LENGTH = 4000
 # ==============================
 
 MAX_ANSWER_REVISIONS = 1
+# ==============================
+# Conversational memory
+# ==============================
+
+MAX_MEMORY_TURNS = 5
+MAX_MEMORY_TEXT_CHARS = 4000

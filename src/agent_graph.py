@@ -9,6 +9,11 @@ from src.agent_state import (
 
 from src.agent_nodes import AgentNodes
 from src.answer_reflection import AnswerReflection
+from src.conversation_memory import ConversationMemory
+
+from src.conversation_contextualizer import (
+    ConversationContextualizer
+)
 
 
 class AgentGraph:
@@ -18,6 +23,12 @@ class AgentGraph:
         self.nodes = AgentNodes()
 
         self.reflection = AnswerReflection(
+            self.nodes
+        )
+
+        self.memory = ConversationMemory()
+
+        self.contextualizer = ConversationContextualizer(
             self.nodes
         )
 
@@ -61,6 +72,11 @@ class AgentGraph:
         # Register nodes
 
         workflow.add_node(
+            "contextualize_question",
+            self.contextualizer.contextualize
+        )
+
+        workflow.add_node(
             "plan_tools",
             self.nodes.plan_tools
         )
@@ -99,6 +115,11 @@ class AgentGraph:
 
         workflow.add_edge(
             START,
+            "contextualize_question"
+        )
+
+        workflow.add_edge(
+            "contextualize_question",
             "plan_tools"
         )
 
@@ -147,7 +168,7 @@ class AgentGraph:
             "plan_tools"
         )
 
-        # Answer verification and correction
+        # Reflection
 
         workflow.add_edge(
             "generate_answer",
@@ -169,18 +190,93 @@ class AgentGraph:
         return workflow.compile()
 
     # ==============================
+    # Conversation history
+    # ==============================
+
+    def get_history(self, thread_id: str):
+
+        return self.memory.get_history(
+            thread_id
+        )
+
+    # ==============================
+    # Clear conversation memory
+    # ==============================
+
+    def clear_memory(self, thread_id: str):
+
+        self.memory.clear(
+            thread_id
+        )
+
+    # ==============================
     # Execute agent
     # ==============================
 
-    def run(self, question: str) -> AgentState:
+    def run(
+        self,
+        question: str,
+        thread_id: str | None = None
+    ) -> AgentState:
 
         initial_state = create_initial_state(
             question
         )
 
-        return self.graph.invoke(
+        # Load conversation history
+
+        if thread_id is not None:
+
+            thread_id = self.memory.validate_thread_id(
+                thread_id
+            )
+
+            initial_state["thread_id"] = thread_id
+
+            initial_state["conversation_history"] = (
+                self.memory.get_history(thread_id)
+            )
+
+        # Execute LangGraph
+
+        result = self.graph.invoke(
             initial_state,
             config={
                 "recursion_limit": 20
             }
         )
+
+        # Save only verified conversation turns
+
+        if thread_id is not None:
+
+            verified = (
+                result.get("success") is True
+                and result.get("answer_verified") is True
+            )
+
+            saved = self.memory.remember(
+                thread_id=thread_id,
+                question=result["original_question"],
+                resolved_question=result["resolved_question"],
+                answer=result.get("answer", ""),
+                verified=verified
+            )
+
+            trace = result.get("trace", []).copy()
+
+            if saved:
+
+                trace.append(
+                    "Conversation memory: verified turn saved"
+                )
+
+            else:
+
+                trace.append(
+                    "Conversation memory: turn not saved"
+                )
+
+            result["trace"] = trace
+
+        return result
