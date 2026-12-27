@@ -1,7 +1,10 @@
 import json
 
 from src.agent_state import AgentState
-from src.config import MAX_MEMORY_TEXT_CHARS
+from src.guardrails import (
+    InputGuardrails,
+    GuardrailViolation
+)
 
 
 class ConversationContextualizer:
@@ -50,7 +53,6 @@ class ConversationContextualizer:
         questions using the conversation history.
 
         Rules:
-
         - Resolve pronouns and implicit references.
         - Preserve the original question's intent.
         - Preserve relevant models, datasets, metrics,
@@ -65,6 +67,28 @@ class ConversationContextualizer:
         - Use conversation history only to resolve
           references, not as factual evidence.
         - Use the same language as the current question.
+        - Preserve all applicable filters from previous
+          questions when resolving follow-up questions.
+        - Preserve the distinction between simulated and
+          measured experiments unless the user changes it.
+        - Preserve references to the internal database
+          when the follow-up concerns its results.
+        - Return the standalone question on a single line.
+
+        Example:
+
+        Previous question:
+        Which model has the highest average F1-score
+        in our simulated experiment database?
+
+        Previous answer:
+        Random Forest.
+
+        Follow-up question:
+        What is its average F1-score?
+
+        Expected output:
+        QUESTION: What is the average F1-score of Random Forest in our simulated experiment database?
 
         Return exactly one of these formats:
 
@@ -102,11 +126,13 @@ class ConversationContextualizer:
                     ":", 1
                 )[1].strip()
 
-                if (
+                # Validate generated question
+
+                candidate = InputGuardrails.validate_question(
                     candidate
-                    and len(candidate) <= MAX_MEMORY_TEXT_CHARS
-                    and len(candidate.splitlines()) == 1
-                ):
+                )
+
+                if len(candidate.splitlines()) == 1:
 
                     resolved_question = candidate
 
@@ -125,6 +151,12 @@ class ConversationContextualizer:
                 trace.append(
                     "Contextualization returned invalid format"
                 )
+
+        except GuardrailViolation as error:
+
+            trace.append(
+                f"Contextualized question blocked: {error.code}"
+            )
 
         except Exception as error:
 

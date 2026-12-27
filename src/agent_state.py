@@ -2,7 +2,7 @@ from typing import TypedDict, Literal
 
 from src.conversation_memory import ConversationTurn
 
-
+from src.guardrails import InputGuardrails
 # ==============================
 # Available tools
 # ==============================
@@ -105,6 +105,8 @@ class AgentState(TypedDict, total=False):
     # Execution trace
 
     trace: list[str]
+    # Source security
+    blocked_sources: int
 
 
 # ==============================
@@ -113,16 +115,9 @@ class AgentState(TypedDict, total=False):
 
 def create_initial_state(question: str) -> AgentState:
 
-    if (
-        not isinstance(question, str)
-        or not question.strip()
-    ):
+    # Validate user input
 
-        raise ValueError(
-            "Please enter a valid question."
-        )
-
-    question = question.strip()
+    question = InputGuardrails.validate_question(question)
 
     return {
 
@@ -180,5 +175,7 @@ def create_initial_state(question: str) -> AgentState:
 
         # Execution trace
 
-        "trace": []
+        "trace": [],
+        "blocked_sources": 0,
+
     }

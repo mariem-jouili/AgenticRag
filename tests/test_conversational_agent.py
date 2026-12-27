@@ -4,6 +4,10 @@ import math
 from src.agent_graph import AgentGraph
 
 
+# ==============================
+# Display test result
+# ==============================
+
 def print_result(result):
 
     print("\nOriginal question:", result["original_question"])
@@ -18,6 +22,37 @@ def print_result(result):
     for step in result["trace"]:
         print("-", step)
 
+
+# ==============================
+# Verify SQL origin filter
+# ==============================
+
+def verify_simulated_filter(result):
+
+    assert result["sql_results"], (
+        "No SQL results returned."
+    )
+
+    for source in result["sql_results"]:
+
+        content = json.loads(source["content"])
+
+        sql_query = content["sql_query"].lower()
+
+        assert "data_origin" in sql_query, (
+            "Missing data origin filter."
+        )
+
+        assert "'simulated'" in sql_query, (
+            "Simulated experiment constraint lost."
+        )
+
+    print("SQL simulated filter preserved.")
+
+
+# ==============================
+# Main tests
+# ==============================
 
 def main():
 
@@ -45,6 +80,10 @@ def main():
 
     assert "random forest" in result["answer"].lower()
 
+    assert "sql_retrieval" in result["used_tools"]
+
+    verify_simulated_filter(result)
+
     assert len(agent.get_history(thread_id)) == 1
 
     print("\nTEST 1 PASSED!")
@@ -66,12 +105,23 @@ def main():
     assert result["answer_verified"] is True
     assert result["memory_used"] is True
 
+    # Verify conversational reference
+
     assert (
         "random forest"
         in result["resolved_question"].lower()
     )
 
+    # Verify preservation of simulated constraint
+
+    assert (
+        "simulated"
+        in result["resolved_question"].lower()
+    ), "The simulated constraint was lost."
+
     assert "sql_retrieval" in result["used_tools"]
+
+    verify_simulated_filter(result)
 
     # Verify the actual SQL result
 
@@ -86,12 +136,18 @@ def main():
             for value in row:
 
                 if isinstance(value, (int, float)):
+
                     sql_values.append(value)
 
     assert any(
-        math.isclose(value, 0.9175, abs_tol=1e-6)
+        math.isclose(
+            value,
+            0.9175,
+            rel_tol=0,
+            abs_tol=1e-6
+        )
         for value in sql_values
-    )
+    ), "Incorrect average F1-score."
 
     assert len(agent.get_history(thread_id)) == 2
 
@@ -115,6 +171,7 @@ def main():
     print_result(result)
 
     assert result["success"] is True
+    assert result["answer_verified"] is True
     assert result["memory_used"] is False
     assert result["conversation_history"] == []
 

@@ -90,3 +90,8 @@ MAX_ANSWER_REVISIONS = 1
 
 MAX_MEMORY_TURNS = 5
 MAX_MEMORY_TEXT_CHARS = 4000
+# ==============================
+# Guardrails configuration
+# ==============================
+
+MAX_QUESTION_LENGTH = 2000
