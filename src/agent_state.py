@@ -108,6 +108,15 @@ class AgentState(TypedDict, total=False):
     # Source security
     blocked_sources: int
 
+    # Scope guardrails
+
+    scope_status: Literal[
+      "allowed",
+      "out_of_scope",
+      "forbidden",
+      "classification_error"
+    ] | None
+
 
 # ==============================
 # Initial state
@@ -177,5 +186,5 @@ def create_initial_state(question: str) -> AgentState:
 
         "trace": [],
         "blocked_sources": 0,
-
+        "scope_status": None,
     }

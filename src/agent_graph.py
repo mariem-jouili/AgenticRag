@@ -10,6 +10,7 @@ from src.agent_state import (
 from src.agent_nodes import AgentNodes
 from src.answer_reflection import AnswerReflection
 from src.conversation_memory import ConversationMemory
+from src.source_guardrails import SourceGuardrails
 
 from src.conversation_contextualizer import (
     ConversationContextualizer
@@ -31,6 +32,8 @@ class AgentGraph:
         self.contextualizer = ConversationContextualizer(
             self.nodes
         )
+
+        self.source_guardrails = SourceGuardrails()
 
         self.graph = self.build_graph()
 
@@ -87,6 +90,11 @@ class AgentGraph:
         )
 
         workflow.add_node(
+            "screen_sources",
+            self.source_guardrails.screen_sources
+        )
+
+        workflow.add_node(
             "grade_combined",
             self.nodes.grade_combined
         )
@@ -137,10 +145,17 @@ class AgentGraph:
             }
         )
 
-        # Context evaluation
+        # Source security screening
 
         workflow.add_edge(
             "execute_selected_tools",
+            "screen_sources"
+        )
+
+        # Evaluate accepted sources only
+
+        workflow.add_edge(
+            "screen_sources",
             "grade_combined"
         )
 
