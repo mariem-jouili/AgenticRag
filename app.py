@@ -34,6 +34,30 @@ from src.ui_components import (
 
 
 # ==============================
+# Execution modes
+# ==============================
+
+EXECUTION_MODES = {
+    "Agentic RAG": {
+        "use_mcp": False,
+        "multi_agent": False,
+    },
+    "Agentic RAG + MCP": {
+        "use_mcp": True,
+        "multi_agent": False,
+    },
+    "Multi-Agent": {
+        "use_mcp": False,
+        "multi_agent": True,
+    },
+    "Multi-Agent + MCP": {
+        "use_mcp": True,
+        "multi_agent": True,
+    },
+}
+
+
+# ==============================
 # Page configuration
 # ==============================
 
@@ -70,11 +94,19 @@ def get_database_statistics():
 # Initialize application
 # ==============================
 
-def initialize_application():
+def initialize_application(mode):
 
-    # Initialize one agent per Streamlit session
+    # Each Streamlit session owns its graph.
+    # Changing mode creates a separate conversation.
 
-    if "agent" not in st.session_state:
+    previous_mode = st.session_state.get("active_execution_mode")
+
+    needs_agent = (
+        "agent" not in st.session_state
+        or previous_mode != mode
+    )
+
+    if needs_agent:
 
         with st.spinner("Initializing AgenticRAG..."):
 
@@ -82,16 +114,28 @@ def initialize_application():
 
                 agent = AgentGraph()
 
+                # Configure only this graph's nodes.
+                # Do not modify global environment variables.
+
+                agent.nodes.configure_execution_mode(
+                    **EXECUTION_MODES[mode]
+                )
+
                 statistics = (
                     agent.nodes.tools.rag_service
                     .get_statistics()
                 )
 
-                st.session_state["agent"] = agent
+                # Commit the new session only after successful initialization.
 
-                st.session_state["knowledge_stats"] = (
-                    statistics
-                )
+                st.session_state["agent"] = agent
+                st.session_state["active_execution_mode"] = mode
+                st.session_state["knowledge_stats"] = statistics
+
+                if previous_mode != mode:
+
+                    st.session_state["thread_id"] = uuid4().hex
+                    st.session_state["messages"] = []
 
             except Exception as exc:
 
@@ -170,6 +214,50 @@ def reset_conversation(agent):
 
 
 # ==============================
+# Choose execution mode
+# ==============================
+
+def render_execution_mode():
+
+    with st.sidebar:
+
+        st.subheader(":material/hub: AgenticRAG", anchor=False)
+
+        mode = st.selectbox(
+            "Execution mode",
+            options=list(EXECUTION_MODES),
+            key="execution_mode",
+            help="Changing mode starts a new conversation."
+        )
+
+        st.caption("Changing mode starts a new conversation.")
+
+        if EXECUTION_MODES[mode]["use_mcp"]:
+
+            with st.expander("MCP server", icon=":material/dns:"):
+
+                st.caption(
+                    "Start the local server in a separate terminal:"
+                )
+
+                st.code(
+                    "python -m src.mcp_server --http",
+                    language="powershell"
+                )
+
+        if EXECUTION_MODES[mode]["multi_agent"]:
+
+            with st.expander("Specialized agents", icon=":material/groups:"):
+
+                st.write("Supervisor Agent")
+                st.write("Document Agent")
+                st.write("SQL Agent")
+                st.write("Web Agent")
+
+    return mode
+
+
+# ==============================
 # Render sidebar
 # ==============================
 
@@ -177,14 +265,13 @@ def render_sidebar(agent):
 
     with st.sidebar:
 
-        st.subheader(":material/hub: AgenticRAG", anchor=False)
         if st.button(
             "New conversation", icon=":material/add:", type="primary", width="stretch"
         ):
             reset_conversation(agent)
 
         history = agent.get_history(st.session_state["thread_id"])
-        st.caption(f"Verified memory turns ? {len(history)} / {MAX_MEMORY_TURNS}")
+        st.caption(f"Verified memory turns: {len(history)} / {MAX_MEMORY_TURNS}")
         show_details = st.toggle("Show agent details", value=True)
 
         st.divider()
@@ -197,12 +284,12 @@ def render_sidebar(agent):
         with st.expander("Configuration", icon=":material/tune:"):
             st.caption("Generation model")
             st.text(GEMINI_MODEL)
-            st.write(f"Local results ? {TOP_K}")
-            st.write(f"Web results ? {WEB_TOP_K}")
-            st.write(f"Max query rewrites ? {MAX_QUERY_REWRITES}")
+            st.write(f"Local results: {TOP_K}")
+            st.write(f"Web results: {WEB_TOP_K}")
+            st.write(f"Max query rewrites: {MAX_QUERY_REWRITES}")
 
         with st.expander("Technology stack", icon=":material/layers:"):
-            st.write("LangGraph, LangChain, ChromaDB, SQLite, Tavily, "
+            st.write("LangGraph, LangChain, MCP, ChromaDB, SQLite, Tavily, "
                      "Google Gemini, Hugging Face and Streamlit")
 
         st.caption(f"Version {APP_VERSION}")
@@ -480,9 +567,13 @@ def main():
         "Search technical documents, compare experiments and explore the web."
     )
 
-    # Initialize session
+    # Read the sidebar selection before creating the graph.
 
-    initialize_application()
+    mode = render_execution_mode()
+
+    # Initialize the session for the selected execution mode.
+
+    initialize_application(mode)
 
     agent = st.session_state["agent"]
 

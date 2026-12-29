@@ -75,18 +75,6 @@ class AgentNodes:
             }
 
         # ==============================
-        # Optional MCP transport
-        # ==============================
-
-        self.mcp_client = None
-
-        if os.getenv("AGENTICRAG_USE_MCP", "0") == "1":
-
-            from src.mcp_client import MCPToolClient
-
-            self.mcp_client = MCPToolClient()
-
-        # ==============================
         # Initialize dynamic planner
         # ==============================
 
@@ -101,6 +89,53 @@ class AgentNodes:
         self.llm = create_gemini_model()
 
         self.chain = self.llm | StrOutputParser()
+
+        # Preserve the environment-based switches for CLI runs.
+        # The UI may explicitly configure this individual instance.
+
+        self.configure_execution_mode(
+            use_mcp=os.getenv("AGENTICRAG_USE_MCP", "0") == "1",
+            multi_agent=os.getenv("AGENTICRAG_MULTI_AGENT", "0") == "1"
+        )
+
+    # ==============================
+    # Instance-level execution mode
+    # ==============================
+
+    def configure_execution_mode(self, *, use_mcp=False, multi_agent=False):
+
+        if (
+            not isinstance(use_mcp, bool)
+            or not isinstance(multi_agent, bool)
+        ):
+
+            raise TypeError("Execution mode flags must be booleans.")
+
+        mcp_client = None
+        supervisor = None
+
+        if use_mcp:
+
+            from src.mcp_client import MCPToolClient
+
+            mcp_client = MCPToolClient()
+
+        if multi_agent:
+
+            from src.supervisor_agent import SupervisorAgent
+
+            supervisor = SupervisorAgent(
+                planner=self.planner,
+                invoke_tool=self.invoke_retrieval_tool,
+                allowed_tools=set(self.registered_tools),
+                ask_llm=self.ask_llm
+            )
+
+        # Update only this AgentNodes instance, not os.environ.
+        # The existing graph routes through plan_tools and dispatch_retrieval_tool.
+
+        self.mcp_client = mcp_client
+        self.supervisor = supervisor
 
     # ==============================
     # LLM helper
@@ -175,6 +210,12 @@ class AgentNodes:
 
     def plan_tools(self, state: AgentState):
 
+        supervisor = getattr(self, "supervisor", None)
+
+        if supervisor is not None:
+
+            return supervisor.plan(state)
+
         return self.planner.plan(state)
 
     # ==============================
@@ -204,6 +245,37 @@ class AgentNodes:
         return self.registered_tools[tool_name].invoke({
             "query": query
         })
+
+    # ==============================
+    # Dispatch a retrieval request
+    # ==============================
+
+    def dispatch_retrieval_tool(self, name, query, trace):
+
+        if (
+            not isinstance(name, str)
+            or name not in self.registered_tools
+        ):
+
+            raise ValueError("Unauthorized tool.")
+
+        if getattr(self, "mcp_client", None) is not None:
+
+            trace.append(f"MCP retrieval: {name}")
+
+        supervisor = getattr(self, "supervisor", None)
+
+        if supervisor is not None:
+
+            trace.append(f"Supervisor: delegating {name}")
+
+            outcome = supervisor.delegate(name, query)
+
+            trace.extend(outcome.trace)
+
+            return outcome.data
+
+        return self.invoke_retrieval_tool(name, query)
 
     # ==============================
     # Execute selected tools
@@ -280,15 +352,10 @@ class AgentNodes:
 
                 used_tools.append(name)
 
-                if getattr(self, "mcp_client", None) is not None:
-
-                    trace.append(
-                        f"MCP retrieval: {name}"
-                    )
-
-                result = self.invoke_retrieval_tool(
+                result = self.dispatch_retrieval_tool(
                     name,
-                    query
+                    query,
+                    trace
                 )
 
                 # ==============================
@@ -435,13 +502,15 @@ class AgentNodes:
 
         trace = state["trace"].copy()
 
-        if getattr(self, "mcp_client", None) is not None:
+        if (
+            getattr(self, "mcp_client", None) is not None
+            or getattr(self, "supervisor", None) is not None
+        ):
 
-            trace.append("MCP retrieval: document_retrieval")
-
-            results = self.invoke_retrieval_tool(
+            results = self.dispatch_retrieval_tool(
                 "document_retrieval",
-                state["query"]
+                state["query"],
+                trace
             )
 
         else:
@@ -630,13 +699,15 @@ class AgentNodes:
 
         trace = state["trace"].copy()
 
-        if getattr(self, "mcp_client", None) is not None:
+        if (
+            getattr(self, "mcp_client", None) is not None
+            or getattr(self, "supervisor", None) is not None
+        ):
 
-            trace.append("MCP retrieval: web_search")
-
-            results = self.invoke_retrieval_tool(
+            results = self.dispatch_retrieval_tool(
                 "web_search",
-                state["query"]
+                state["query"],
+                trace
             )
 
         else:
