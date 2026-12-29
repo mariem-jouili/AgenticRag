@@ -1,15 +1,12 @@
 import json
 
 from langchain.tools import tool
-from langchain_tavily import TavilySearch
 
-from src.config import (
-    TAVILY_API_KEY,
-    WEB_TOP_K
-)
-
+from src.config import WEB_TOP_K
+from src.api_clients import search_tavily
 from src.rag_service import RAGService
 from src.text_to_sql import TextToSQL
+from src.guardrails import InputGuardrails
 
 
 class AgentTools:
@@ -17,22 +14,15 @@ class AgentTools:
     def __init__(self, rag_service=None):
 
         # Reuse the existing RAG service
+
         self.rag_service = (
             rag_service
             if rag_service is not None
             else RAGService()
         )
 
-        # Validate Tavily configuration
-        if not TAVILY_API_KEY:
-            raise ValueError("TAVILY_API_KEY is missing.")
-
-        # Initialize web search
-        self.web_search = TavilySearch(
-            max_results=WEB_TOP_K
-        )
-
         # Initialize Text-to-SQL on first use
+
         self.text_to_sql = None
 
     # ==============================
@@ -41,28 +31,43 @@ class AgentTools:
 
     def search_documents(self, query):
 
-        if not isinstance(query, str) or not query.strip():
-            raise ValueError("Invalid search query.")
+        # Validate search query
 
-        docs = self.rag_service.retriever.invoke(
-            query.strip()
+        query = InputGuardrails.validate_question(
+            query
         )
 
-        docs = [
-            doc for doc in docs
-            if doc.page_content.strip()
-        ]
+        docs = self.rag_service.retriever.invoke(
+            query
+        )
 
         results = []
 
-        for rank, doc in enumerate(docs, start=1):
+        for doc in docs:
+
+            content = doc.page_content
+
+            if (
+                not isinstance(content, str)
+                or not content.strip()
+            ):
+
+                continue
 
             results.append({
-                "rank": rank,
+
+                "rank": len(results) + 1,
                 "source_type": "document",
-                "source": doc.metadata.get("source"),
-                "page": doc.metadata.get("page"),
-                "content": doc.page_content,
+
+                "source": doc.metadata.get(
+                    "source"
+                ),
+
+                "page": doc.metadata.get(
+                    "page"
+                ),
+
+                "content": content,
                 "url": None
             })
 
@@ -74,20 +79,25 @@ class AgentTools:
 
     def search_sql(self, query):
 
-        if not isinstance(query, str) or not query.strip():
-            raise ValueError("Invalid SQL search query.")
+        # Validate search query
+
+        query = InputGuardrails.validate_question(
+            query
+        )
+
+        # Initialize Text-to-SQL lazily
 
         if self.text_to_sql is None:
 
             self.text_to_sql = TextToSQL()
 
-        result = self.text_to_sql.run(
-            query.strip()
-        )
+        # Execute Text-to-SQL
+
+        result = self.text_to_sql.run(query)
 
         sources = []
 
-        if result["success"]:
+        if result.get("success") is True:
 
             content = json.dumps(
                 {
@@ -96,12 +106,18 @@ class AgentTools:
                     "rows": result["rows"],
                     "row_count": result["row_count"],
                     "truncated": result["truncated"],
-                    "note": result["data_notice"]
+
+                    "note": result.get(
+                        "data_notice",
+                        ""
+                    )
                 },
+
                 ensure_ascii=False
             )
 
             sources.append({
+
                 "rank": 1,
                 "source_type": "sql",
                 "source": "agentic_rag.db",
@@ -121,33 +137,81 @@ class AgentTools:
 
     def search_web(self, query):
 
-        if not isinstance(query, str) or not query.strip():
-            raise ValueError("Invalid search query.")
+        # Validate search query
 
-        response = self.web_search.invoke({
-            "query": query.strip()
-        })
+        query = InputGuardrails.validate_question(
+            query
+        )
+
+        # Centralized Tavily API client
+
+        response = search_tavily(query)
 
         if not isinstance(response, dict):
-            raise RuntimeError("Invalid Tavily response.")
 
-        if "results" not in response:
-            raise RuntimeError("Tavily results unavailable.")
+            raise RuntimeError(
+                "Invalid Tavily response."
+            )
+
+        raw_results = response.get("results")
+
+        if not isinstance(raw_results, list):
+
+            raise RuntimeError(
+                "Tavily results unavailable."
+            )
 
         results = []
 
-        for rank, item in enumerate(
-            response["results"], start=1
-        ):
+        for item in raw_results:
+
+            if not isinstance(item, dict):
+
+                continue
+
+            content = item.get("content", "")
+            url = item.get("url")
+
+            # Ignore empty content
+
+            if (
+                not isinstance(content, str)
+                or not content.strip()
+            ):
+
+                continue
+
+            # Accept HTTP and HTTPS source URLs only
+
+            if (
+                not isinstance(url, str)
+                or not url.startswith(
+                    ("https://", "http://")
+                )
+            ):
+
+                continue
 
             results.append({
-                "rank": rank,
+
+                "rank": len(results) + 1,
+
                 "source_type": "web",
-                "source": item.get("title"),
+
+                "source": (
+                    item.get("title") or url
+                ),
+
                 "page": None,
-                "content": item.get("content", ""),
-                "url": item.get("url")
+                "content": content,
+                "url": url
             })
+
+            # Limit returned results
+
+            if len(results) >= WEB_TOP_K:
+
+                break
 
         return results
 
@@ -169,11 +233,14 @@ class AgentTools:
         @tool
         def sql_retrieval(query: str) -> dict:
 
-            """Query the structured SQL database for
-            datasets, machine learning models,
-            simulated experiments and performance metrics.
+            """Query the structured SQL database using
+            natural-language questions about datasets,
+            machine learning models, simulated or measured
+            experiments and performance metrics.
+
             Supports filtering, joins and aggregations.
-            Read-only access."""
+            Read-only access. Do not provide raw SQL.
+            """
 
             return self.search_sql(query)
 

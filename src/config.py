@@ -100,3 +100,15 @@ MAX_QUESTION_LENGTH = 2000
 # ==============================
 
 MAX_GRAPH_STEPS = 20
+# ==============================
+# API execution configuration
+# ==============================
+
+GEMINI_TIMEOUT_SECONDS = 30
+GEMINI_MAX_RETRIES = 2
+
+TAVILY_CONNECT_TIMEOUT = 5
+TAVILY_READ_TIMEOUT = 20
+TAVILY_MAX_ATTEMPTS = 2
+
+API_RETRY_DELAY = 1

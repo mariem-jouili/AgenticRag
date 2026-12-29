@@ -1,8 +1,9 @@
 from typing import TypedDict, Literal
 
 from src.conversation_memory import ConversationTurn
-
 from src.guardrails import InputGuardrails
+
+
 # ==============================
 # Available tools
 # ==============================
@@ -45,6 +46,15 @@ class Source(TypedDict):
 
 
 # ==============================
+# Cited source structure
+# ==============================
+
+class CitedSource(Source):
+
+    citation_id: str
+
+
+# ==============================
 # Agent state
 # ==============================
 
@@ -76,6 +86,11 @@ class AgentState(TypedDict, total=False):
     web_results: list[Source]
     sources: list[Source]
 
+    # Citation tracking
+
+    cited_sources: list[CitedSource]
+    citation_count: int
+
     # SQL execution
 
     sql_queries: list[str]
@@ -92,6 +107,19 @@ class AgentState(TypedDict, total=False):
     reflection_feedback: str
     answer_verified: bool | None
 
+    # Source security
+
+    blocked_sources: int
+
+    # Scope guardrails
+
+    scope_status: Literal[
+        "allowed",
+        "out_of_scope",
+        "forbidden",
+        "classification_error"
+    ] | None
+
     # Final answer
 
     answer: str
@@ -105,17 +133,6 @@ class AgentState(TypedDict, total=False):
     # Execution trace
 
     trace: list[str]
-    # Source security
-    blocked_sources: int
-
-    # Scope guardrails
-
-    scope_status: Literal[
-      "allowed",
-      "out_of_scope",
-      "forbidden",
-      "classification_error"
-    ] | None
 
 
 # ==============================
@@ -126,7 +143,9 @@ def create_initial_state(question: str) -> AgentState:
 
     # Validate user input
 
-    question = InputGuardrails.validate_question(question)
+    question = InputGuardrails.validate_question(
+        question
+    )
 
     return {
 
@@ -156,6 +175,11 @@ def create_initial_state(question: str) -> AgentState:
         "web_results": [],
         "sources": [],
 
+        # Citation tracking
+
+        "cited_sources": [],
+        "citation_count": 0,
+
         # SQL execution
 
         "sql_queries": [],
@@ -172,6 +196,14 @@ def create_initial_state(question: str) -> AgentState:
         "reflection_feedback": "",
         "answer_verified": None,
 
+        # Source security
+
+        "blocked_sources": 0,
+
+        # Scope guardrails
+
+        "scope_status": None,
+
         # Final answer
 
         "answer": "",
@@ -184,7 +216,5 @@ def create_initial_state(question: str) -> AgentState:
 
         # Execution trace
 
-        "trace": [],
-        "blocked_sources": 0,
-        "scope_status": None,
+        "trace": []
     }

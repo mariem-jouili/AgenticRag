@@ -1,3 +1,5 @@
+from copy import deepcopy
+
 from langgraph.graph import StateGraph, START, END
 from langgraph.errors import GraphRecursionError
 
@@ -6,6 +8,7 @@ from src.config import (
     MAX_GRAPH_STEPS
 )
 
+from src.api_clients import is_rate_limit_error
 from src.guardrails import GuardrailViolation
 
 from src.agent_state import (
@@ -18,6 +21,7 @@ from src.answer_reflection import AnswerReflection
 from src.conversation_memory import ConversationMemory
 from src.source_guardrails import SourceGuardrails
 from src.scope_guardrails import ScopeGuardrails
+from src.citation_manager import CitationManager
 
 from src.conversation_contextualizer import (
     ConversationContextualizer
@@ -26,9 +30,11 @@ from src.conversation_contextualizer import (
 
 class AgentGraph:
 
-    def __init__(self):
+    def __init__(self, allowed_tools=None):
 
-        self.nodes = AgentNodes()
+        self.nodes = AgentNodes(
+            allowed_tools=allowed_tools
+        )
 
         self.reflection = AnswerReflection(
             self.nodes
@@ -47,7 +53,6 @@ class AgentGraph:
         )
 
         self.graph = self.build_graph()
-
     # ==============================
     # Routing after scope validation
     # ==============================
@@ -98,6 +103,8 @@ class AgentGraph:
     def build_graph(self):
 
         workflow = StateGraph(AgentState)
+
+        citation_manager = CitationManager()
 
         # Register nodes
 
@@ -152,18 +159,27 @@ class AgentGraph:
         )
 
         workflow.add_node(
+            "finalize_citations",
+            citation_manager.finalize_citations
+        )
+
+        workflow.add_node(
             "insufficient_context",
             self.nodes.insufficient_context
         )
 
+        # ==============================
         # Entry point
+        # ==============================
 
         workflow.add_edge(
             START,
             "contextualize_question"
         )
 
+        # ==============================
         # Scope validation
+        # ==============================
 
         workflow.add_edge(
             "contextualize_question",
@@ -179,7 +195,9 @@ class AgentGraph:
             }
         )
 
+        # ==============================
         # Dynamic tool selection
+        # ==============================
 
         workflow.add_conditional_edges(
             "plan_tools",
@@ -193,14 +211,18 @@ class AgentGraph:
             }
         )
 
+        # ==============================
         # Source security screening
+        # ==============================
 
         workflow.add_edge(
             "execute_selected_tools",
             "screen_sources"
         )
 
+        # ==============================
         # Context evaluation
+        # ==============================
 
         workflow.add_edge(
             "screen_sources",
@@ -222,24 +244,39 @@ class AgentGraph:
             }
         )
 
+        # ==============================
         # Query reformulation loop
+        # ==============================
 
         workflow.add_edge(
             "rewrite_query",
             "plan_tools"
         )
 
-        # Reflection
+        # ==============================
+        # Answer reflection
+        # ==============================
 
         workflow.add_edge(
             "generate_answer",
             "reflect_answer"
         )
 
-        # Terminal nodes
+        # ==============================
+        # Citation finalization
+        # ==============================
 
         workflow.add_edge(
             "reflect_answer",
+            "finalize_citations"
+        )
+
+        # ==============================
+        # Terminal nodes
+        # ==============================
+
+        workflow.add_edge(
+            "finalize_citations",
             END
         )
 
@@ -302,14 +339,30 @@ class AgentGraph:
         return {
             **state,
 
+            # Final response
+
             "answer": message,
             "success": False,
             "error": code,
 
+            # Verification status
+
             "context_sufficient": False,
             "answer_verified": None,
 
+            # Discard potentially unscreened sources
+
+            "local_results": [],
+            "sql_results": [],
+            "web_results": [],
             "sources": [],
+
+            # Discard unverified citations
+
+            "cited_sources": [],
+            "citation_count": 0,
+
+            # Preserve previous execution steps
 
             "trace": state.get("trace", []) + [
                 f"Execution stopped: {code}"
@@ -326,7 +379,9 @@ class AgentGraph:
         thread_id: str | None = None
     ) -> AgentState:
 
+        # ==============================
         # Validate user input
+        # ==============================
 
         try:
 
@@ -341,7 +396,9 @@ class AgentGraph:
                 message=str(error)
             )
 
+        # ==============================
         # Load conversation history
+        # ==============================
 
         if thread_id is not None:
 
@@ -365,16 +422,53 @@ class AgentGraph:
                     state=initial_state
                 )
 
-        # Execute LangGraph
+        # ==============================
+        # Initialize execution tracking
+        # ==============================
+
+        last_state = deepcopy(initial_state)
+
+        received_state = False
+
+        # ==============================
+        # Execute LangGraph with streaming
+        # ==============================
 
         try:
 
-            result = self.graph.invoke(
+            for event in self.graph.stream(
+
                 initial_state,
+
                 config={
                     "recursion_limit": MAX_GRAPH_STEPS
-                }
-            )
+                },
+
+                stream_mode="values",
+
+                version="v2"
+
+            ):
+
+                if event["type"] == "values":
+
+                    last_state = deepcopy(
+                        event["data"]
+                    )
+
+                    received_state = True
+
+            if not received_state:
+
+                raise RuntimeError(
+                    "Graph returned no state."
+                )
+
+            result = last_state
+
+        # ==============================
+        # Graph recursion limit
+        # ==============================
 
         except GraphRecursionError:
 
@@ -384,8 +478,12 @@ class AgentGraph:
                     "The agent reached its maximum execution "
                     "steps. Please simplify your question."
                 ),
-                state=initial_state
+                state=last_state
             )
+
+        # ==============================
+        # Timeout error
+        # ==============================
 
         except TimeoutError:
 
@@ -395,8 +493,12 @@ class AgentGraph:
                     "The request took too long. "
                     "Please try again."
                 ),
-                state=initial_state
+                state=last_state
             )
+
+        # ==============================
+        # Connection error
+        # ==============================
 
         except ConnectionError:
 
@@ -406,14 +508,36 @@ class AgentGraph:
                     "A service is currently unavailable. "
                     "Please try again."
                 ),
-                state=initial_state
+                state=last_state
             )
+
+        # ==============================
+        # API rate limit and other errors
+        # ==============================
 
         except Exception as error:
 
-            initial_state["trace"].append(
-                f"Agent execution error: {type(error).__name__}"
+            last_state["trace"] = (
+                last_state.get("trace", []) + [
+                    f"Agent execution error: "
+                    f"{type(error).__name__}"
+                ]
             )
+
+            # Detect API rate limits
+
+            if is_rate_limit_error(error):
+
+                return self.failure_result(
+                    code="API_RATE_LIMIT",
+                    message=(
+                        "The AI service rate limit has been "
+                        "reached. Please try again later."
+                    ),
+                    state=last_state
+                )
+
+            # Handle unexpected errors
 
             return self.failure_result(
                 code="AGENT_EXECUTION_ERROR",
@@ -421,16 +545,19 @@ class AgentGraph:
                     "An unexpected error occurred while "
                     "processing your question."
                 ),
-                state=initial_state
+                state=last_state
             )
 
+        # ==============================
         # Save verified conversation turns
+        # ==============================
 
         if thread_id is not None:
 
             verified = (
                 result.get("success") is True
                 and result.get("answer_verified") is True
+                and result.get("citation_count", 0) > 0
             )
 
             trace = result.get("trace", []).copy()
@@ -438,11 +565,17 @@ class AgentGraph:
             try:
 
                 saved = self.memory.remember(
+
                     thread_id=thread_id,
+
                     question=result["original_question"],
+
                     resolved_question=result["resolved_question"],
+
                     answer=result.get("answer", ""),
+
                     verified=verified
+
                 )
 
                 if saved:
