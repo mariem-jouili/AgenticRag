@@ -584,20 +584,6 @@ def main():
     with st.expander("Knowledge base statistics", icon=":material/monitoring:"):
         render_knowledge_bases()
 
-    starter = None
-    if not st.session_state["messages"]:
-        st.subheader("What would you like to explore?", anchor=False)
-        st.caption("Choose a question or write your own below.")
-        examples = (
-            ("description", "How do the documents explain overfitting?"),
-            ("database", "Which models were tested in the demo experiments?"),
-            ("language", "Find recent research on retrieval-augmented generation."),
-        )
-        for icon, prompt in examples:
-            if st.button(prompt, icon=f":material/{icon}:", width="stretch"):
-                starter = prompt
-        st.caption("Demo experiments are simulated.")
-
     # Display previous messages
 
     render_chat_history(
@@ -612,17 +598,12 @@ def main():
         key="agent_question"
     )
 
-    question = question or starter
     if question is not None:
 
         process_question(
             agent,
             question
         )
-
-    # Application footer
-
-    st.caption("AI-generated answers may contain errors. Check the cited sources.")
 
 
 if __name__ == "__main__":
